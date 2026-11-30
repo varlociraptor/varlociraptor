@@ -228,22 +228,37 @@ pub(crate) fn tags_prob_aggregate(
         EventSubsets::Adjacent(k) => *k,
     };
 
-    // Sum up each window of k consecutive tags: [tag1, tag2], [tag2, tag3], ...
-    // Each window sum is a vector with one entry.
-    let window_sums = tags
-        .windows(k)
-        .map(|window| tags_prob_sum(record, window, vartype))
+    // Probabilities of each single tag
+    let tag_probs = tags
+        .iter()
+        .map(|tag| tags_prob_sum(record, std::slice::from_ref(tag), vartype))
         .collect::<Result<Vec<_>>>()?;
 
-    // Take the maximum over all windows, separately for each allele.
-    // None (no value in this window) is smaller than any Some(_).
-    let mut max_probs = vec![None; window_sums[0].len()];
-    for sums in &window_sums {
-        for (max_prob, prob) in max_probs.iter_mut().zip(sums) {
-            if *prob > *max_prob {
-                *max_prob = *prob;
+    let mut max_probs = Vec::new();
+    for allele in 0..tag_probs[0].len() {
+        // no tag has a value for this allele
+        if tag_probs.iter().all(|tag_prob| tag_prob[allele].is_none()) {
+            max_probs.push(None);
+            continue;
+        }
+
+        // cumulative sum over the tags, with a leading zero, such that cumsum[i] = sum of the first i tags
+        let mut cumsum = vec![LogProb::ln_zero()];
+        cumsum.extend(LogProb::ln_cumsum_exp(
+            tag_probs
+                .iter()
+                .map(|tag_prob| tag_prob[allele].unwrap_or_else(LogProb::ln_zero)),
+        ));
+
+        // sum of the window of k tags starting at i is cumsum[i + k] - cumsum[i]
+        let mut max_prob = LogProb::ln_zero();
+        for i in 0..=tags.len() - k {
+            let window_sum = cumsum[i + k].ln_sub_exp(cumsum[i]);
+            if window_sum > max_prob {
+                max_prob = window_sum;
             }
         }
+        max_probs.push(Some(max_prob.cap_numerical_overshoot(NUMERICAL_EPSILON)));
     }
     Ok(max_probs)
 }
