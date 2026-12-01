@@ -110,6 +110,7 @@ impl<R: Realigner> Mnv<R> {
                 read.converted_seq().clone(),
             );
             let mut is_third_allele = false;
+            let mut has_converted_base = false;
 
             for ((alt_base, ref_base), pos) in self
                 .alt_bases
@@ -146,7 +147,11 @@ impl<R: Realigner> Mnv<R> {
                     let base_prob_ref = prob_read_base(read_base, *ref_base, base_qual);
                     let base_prob_third = prob_read_base(read_base, read_base, base_qual);
 
-                    if base_prob_alt != base_prob_ref {
+                    // METHOD: bases converted to an IUPAC code by --base-conversion are uninformative regarding the allele, but we retain their strand information
+                    let is_converted = read.is_converted_base(qpos as usize);
+                    has_converted_base |= is_converted;
+
+                    if base_prob_alt != base_prob_ref || is_converted {
                         if let Some(strand_info) = aux_strand_info {
                             if let Some(s) = strand_info.get(qpos as usize) {
                                 strand |= Strand::from_aux_item(*s)?;
@@ -187,7 +192,7 @@ impl<R: Realigner> Mnv<R> {
                 }
             }
 
-            if aux_strand_info.is_none() && prob_ref != prob_alt {
+            if aux_strand_info.is_none() && (prob_ref != prob_alt || has_converted_base) {
                 // record global strand information
                 // METHOD: if record is not informative, we don't want to
                 // retain its information (e.g. strand).

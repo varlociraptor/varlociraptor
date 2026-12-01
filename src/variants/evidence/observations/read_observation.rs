@@ -34,6 +34,7 @@ use crate::utils::{bayes_factor_to_letter, PROB_095};
 use crate::variants::sample;
 use crate::variants::types::Variant;
 
+use crate::variants::evidence::bases::is_ambiguous_base;
 use crate::variants::evidence::realignment::Realignable;
 
 use super::fragment_id_factory::FragmentIdFactory;
@@ -725,6 +726,15 @@ impl AlignmentRecord {
             prob_methylation,
             converted_seq,
         }
+    }
+
+    /// Return true if the base at the given read position has been replaced by an IUPAC
+    /// ambiguity code because of --base-conversion.
+    pub(crate) fn is_converted_base(&self, qpos: usize) -> bool {
+        self.converted_seq
+            .as_ref()
+            .and_then(|seq| seq.get(qpos))
+            .is_some_and(|&base| is_ambiguous_base(base) && base != b'N')
     }
 }
 

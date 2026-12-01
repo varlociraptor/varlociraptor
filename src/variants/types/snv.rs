@@ -117,7 +117,8 @@ impl<R: Realigner> Snv<R> {
                 self.ref_base
             };
             let prob_ref = prob_read_base(read_base, non_alt_base, base_qual);
-            let strand = if prob_ref != prob_alt {
+            let strand = if prob_ref != prob_alt || read.is_converted_base(qpos as usize) {
+                // METHOD: bases converted to an IUPAC code by --base-conversion (e.g. T -> Y) are uninformative regarding the allele, but the read may still stem from the ALT allele. Hence, we retain the strand information, such that the read enters the pileup and counts against strand (and other) biases that claim the ALT allele to be absent on that strand.
                 Strand::from_record_and_pos(read, qpos as usize)?
             } else {
                 // METHOD: if record is not informative, we don't want to
