@@ -30,6 +30,7 @@ use strum::IntoEnumIterator;
 //use crate::estimation::sample_variants;
 //use crate::estimation::tumor_mutational_burden;
 use crate::filtration;
+use crate::filtration::fdr::EventSubsets;
 use crate::grammar;
 use crate::reference;
 use crate::testcase;
@@ -185,6 +186,10 @@ fn default_reference_buffer_size() -> usize {
     10
 }
 
+fn default_methylation_prob_skipped_bases() -> f64 {
+    0.05
+}
+
 fn default_pairhmm_mode() -> String {
     "exact".to_owned()
 }
@@ -194,7 +199,7 @@ fn default_log_mode() -> String {
 }
 
 fn default_min_bam_refetch_distance() -> u64 {
-    1
+    10000
 }
 
 #[derive(Debug, StructOpt, Serialize, Deserialize, Clone)]
@@ -276,13 +281,14 @@ pub enum PreprocessKind {
         reference_buffer_size: usize,
         #[structopt(
             long = "min-bam-refetch-distance",
-            default_value = "1",
+            default_value = "10000",
             help = "Base pair distance to last fetched BAM interval such that a refetching is performed \
                   instead of reading through until the next interval is reached. Making this too small \
-                  can cause unnecessary random access. Making this too large can lead to unneccessary \
-                  iteration over irrelevant records. Benchmarking has shown that at least for short reads, \
-                  a value of 1 (e.g. always refetch) does not incur additional costs and is a reasonable \
-                  default."
+                  causes unnecessary random access: every refetch discards htslib's read-ahead and \
+                  decompresses the block at the new position again, which with dense candidates can \
+                  cost several times a single pass over the file. Making this too large can lead to \
+                  unnecessary iteration over irrelevant records. Reading through gaps of up to 10 kb \
+                  is at least as fast as refetching for short reads."
         )]
         #[serde(default = "default_min_bam_refetch_distance")]
         min_bam_refetch_distance: u64,
@@ -369,6 +375,13 @@ pub enum PreprocessKind {
             help = "Type of methylation information encoded in the reads. Use 'converted' for reads treated with bisulfite or EMSeq. Use 'annotated' for reads where methylation information is encoded in the MM and ML tags."
         )]
         methylation_readtype: Option<MethylationReadtype>,
+        #[structopt(
+            long = "methylation-prob-skipped-bases",
+            default_value = "0.05",
+            help = "Upper bound on the methylation probability of cytosines omitted from the MM tag (MM/ML annotated reads). Only applies when the MM skip mode is ‘.’ or absent, which means omitted bases are presumed unmodified (Dorado typically omits calls below 0.05). Ignored for skip mode ‘?’, where the status of omitted bases is unknown."
+        )]
+        #[serde(default = "default_methylation_prob_skipped_bases")]
+        methylation_prob_skipped_bases: f64,
     },
 }
 
@@ -592,6 +605,15 @@ pub enum CallKind {
         #[serde(default)]
         omit_alt_locus_bias: bool,
         #[structopt(
+            long = "fragment-end-bias",
+            help = "Consider fragment end bias when calculating the probability of an \
+                    artifact. Use this to avoid false positives caused by FFPE artifacts. \
+                    If all reads supporting the variant share at least one fragment end, \
+                    the variant can more likely be an FFPE induced artifact."
+        )]
+        #[serde(default)]
+        fragment_end_bias: bool,
+        #[structopt(
             long = "full-prior",
             help = "Compute the full prior distribution for any allele frequency combination. \
                     This is in contrast to the default behavior, where the prior is only used to \
@@ -604,6 +626,13 @@ pub enum CallKind {
         )]
         #[serde(default)]
         full_prior: bool,
+        #[structopt(
+            long = "omit-absent-event",
+            help = "Do not automatically add the absent event (all samples having VAF 0.0) to the events of the scenario.
+            This requires the scenario to define an event that contains VAF 0.0 in all samples."
+        )]
+        #[serde(default)]
+        omit_absent_event: bool,
         #[structopt(
             long = "testcase-locus",
             help = "Create a test case for the given locus. Locus must be given in the form \
@@ -803,6 +832,28 @@ pub enum FilterMethod {
         smart_retain_artifacts: bool,
         #[structopt(long, help = "Events to consider.")]
         events: Vec<String>,
+        #[structopt(
+            long,
+            default_value = "all",
+            help = "How to aggregate the probabilities of the given --events per record. \
+            'all': sum over all events. 'adjacent-<k>': maximum over the sums of k consecutive \
+            events in the order given via --events."
+        )]
+        #[serde(default)]
+        subsets: EventSubsets,
+        #[structopt(
+            long,
+            conflicts_with = "smart-retain-artifacts",
+            help = "Count the probability of the ARTIFACT event towards the given event, e.g. the event (or bin) containing AF 0, such that artifacts are treated like the absence of the alteration. The event has to be one of the given --events."
+        )]
+        #[serde(default)]
+        artifact_as: Option<String>,
+        #[structopt(
+            long = "as-artifact",
+            help = "Additional events that shall be treated like the ARTIFACT event in every respect. In smart mode, their probabilities are added to the artifact probability, i.e. they count against presence, or are kept together with artifacts if --smart-retain-artifacts is set. With --artifact-as, they are counted towards the given event as well (also in strict mode). Otherwise, this has no effect in strict mode."
+        )]
+        #[serde(default)]
+        as_artifact: Vec<String>,
         #[structopt(long, help = "Minimum indel length to consider.")]
         minlen: Option<u64>,
         #[structopt(long, help = "Maximum indel length to consider (exclusive).")]
@@ -870,6 +921,7 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                     log_mode,
                     output_raw_observations,
                     methylation_readtype,
+                    methylation_prob_skipped_bases,
                     variant_heterozygosity_field,
                     variant_somatic_effective_mutation_rate_field,
                 } => {
@@ -882,6 +934,11 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                             ).into()
                         );
                     };
+
+                    let methylation_prob_skipped_bases = LogProb::from(
+                        Prob::checked(methylation_prob_skipped_bases)
+                            .context("--methylation-prob-skipped-bases must be between 0 and 1.")?,
+                    );
 
                     let variant_heterozygosity_field = variant_heterozygosity_field.map(Vec::from);
                     let variant_somatic_effective_mutation_rate_field =
@@ -938,6 +995,7 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                                     ))
                                     .atomic_candidate_variants(atomic_candidate_variants)
                                     .methylation_readtype(methylation_readtype)
+                                    .methylation_prob_skipped_bases(methylation_prob_skipped_bases)
                                     .variant_heterozygosity_field(variant_heterozygosity_field)
                                     .variant_somatic_effective_mutation_rate_field(
                                         variant_somatic_effective_mutation_rate_field,
@@ -971,6 +1029,7 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                                     ))
                                     .atomic_candidate_variants(atomic_candidate_variants)
                                     .methylation_readtype(methylation_readtype)
+                                    .methylation_prob_skipped_bases(methylation_prob_skipped_bases)
                                     .variant_heterozygosity_field(variant_heterozygosity_field)
                                     .variant_somatic_effective_mutation_rate_field(
                                         variant_somatic_effective_mutation_rate_field,
@@ -1014,6 +1073,7 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                                     ))
                                     .atomic_candidate_variants(atomic_candidate_variants)
                                     .methylation_readtype(methylation_readtype)
+                                    .methylation_prob_skipped_bases(methylation_prob_skipped_bases)
                                     .variant_heterozygosity_field(variant_heterozygosity_field)
                                     .variant_somatic_effective_mutation_rate_field(
                                         variant_somatic_effective_mutation_rate_field,
@@ -1036,6 +1096,7 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                     omit_softclip_bias,
                     omit_homopolymer_artifact_detection,
                     omit_alt_locus_bias,
+                    fragment_end_bias,
                     testcase_locus,
                     testcase_prefix,
                     testcase_anonymous,
@@ -1043,6 +1104,7 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                     log_mode,
                     propagate_info_fields,
                     full_prior,
+                    omit_absent_event,
                 } => {
                     let testcase_builder = if let Some(testcase_locus) = testcase_locus {
                         if let Some(testcase_prefix) = testcase_prefix {
@@ -1051,6 +1113,16 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                                 testcase::builder::TestcaseBuilder::default()
                                     .prefix(PathBuf::from(testcase_prefix))
                                     .anonymize(testcase_anonymous)
+                                    .omit_strand_bias(omit_strand_bias)
+                                    .omit_read_orientation_bias(omit_read_orientation_bias)
+                                    .omit_read_position_bias(omit_read_position_bias)
+                                    .omit_softclip_bias(omit_softclip_bias)
+                                    .omit_homopolymer_artifact_detection(
+                                        omit_homopolymer_artifact_detection,
+                                    )
+                                    .omit_alt_locus_bias(omit_alt_locus_bias)
+                                    .fragment_end_bias(fragment_end_bias)
+                                    .omit_absent_event(omit_absent_event)
                                     .locus(&testcase_locus)?,
                             )
                         } else {
@@ -1110,12 +1182,14 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                                     omit_softclip_bias,
                                     omit_homopolymer_artifact_detection,
                                     omit_alt_locus_bias,
+                                    fragment_end_bias,
                                     output,
                                     log_each_record,
                                     CallWriter::new(),
                                     DefaultCandidateFilter::new(),
                                     propagate_info_fields,
                                     full_prior,
+                                    omit_absent_event,
                                 )?;
                             } else {
                                 return Err(errors::Error::InvalidObservationsSpec.into());
@@ -1126,6 +1200,14 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                             normal_observations,
                             purity,
                         } => {
+                            if omit_absent_event {
+                                bail!(
+                                    "--omit-absent-event is not supported in tumor-normal mode, because its \
+                                     scenario has no event covering VAF 0.0 in all samples. Use the \
+                                     generic mode with a suitable scenario instead."
+                                );
+                            }
+
                             if let Some(testcase_builder) = testcase_builder {
                                 let tumor_options =
                                     calling::variants::preprocessing::read_preprocess_options(
@@ -1195,12 +1277,14 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                                 omit_softclip_bias,
                                 omit_homopolymer_artifact_detection,
                                 omit_alt_locus_bias,
+                                fragment_end_bias,
                                 output,
                                 log_each_record,
                                 CallWriter::new(),
                                 DefaultCandidateFilter::new(),
                                 propagate_info_fields,
                                 full_prior,
+                                false,
                             )?;
                         }
                     }
@@ -1241,6 +1325,9 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                 minlen,
                 maxlen,
                 smart_retain_artifacts,
+                subsets,
+                artifact_as,
+                as_artifact,
             } => {
                 let events = events
                     .iter()
@@ -1268,6 +1355,12 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                     local,
                     smart,
                     smart_retain_artifacts,
+                    &subsets,
+                    artifact_as.map(|e| SimpleEvent::new(&e)).as_ref(),
+                    &as_artifact
+                        .iter()
+                        .map(|e| SimpleEvent::new(e))
+                        .collect_vec(),
                 )?;
             }
             FilterMethod::PosteriorOdds { ref events, odds } => {

@@ -61,23 +61,38 @@ pub fn load_testcase(path: impl AsRef<Path>) -> Result<Box<dyn Testcase>> {
     })
 }
 
+pub enum RecordsToTest {
+    Indices(Vec<usize>),
+    All,
+}
+
 pub trait Testcase {
     fn inner(&self) -> &[Yaml];
 
     fn path(&self) -> &PathBuf;
 
-    /// Index of record in the candidates.vcf to evaluate expressions for.
-    fn test_record_index(&self) -> usize {
-        self.yaml()
+    /// Records in the output to evaluate expressions for.
+    /// The `record-index` entry may be an integer, a list of integers, or the string `all`.
+    /// Defaults to the first record.
+    fn records_to_test(&self) -> RecordsToTest {
+        let as_index = |value: &Yaml| {
+            value
+                .as_i64()
+                .expect("Invalid record index, expected integer") as usize
+        };
+        match self
+            .yaml()
             .as_hash()
             .unwrap()
             .get(&Yaml::String("record-index".to_owned()))
-            .map(|value| {
-                value
-                    .as_i64()
-                    .expect("Invalid record index, expected integer") as usize
-            })
-            .unwrap_or(0)
+        {
+            None => RecordsToTest::Indices(vec![0]),
+            Some(Yaml::String(value)) if value == "all" => RecordsToTest::All,
+            Some(Yaml::Array(values)) => {
+                RecordsToTest::Indices(values.iter().map(as_index).collect())
+            }
+            Some(value) => RecordsToTest::Indices(vec![as_index(value)]),
+        }
     }
 
     fn preprocess_options(&self, sample_name: &str) -> String {
@@ -142,6 +157,22 @@ pub trait Testcase {
             false
         } else {
             self.yaml()["omit_alt_locus_bias"].as_bool().unwrap()
+        }
+    }
+
+    fn omit_absent_event_yaml(&self) -> bool {
+        if self.yaml()["omit_absent_event"].is_badvalue() {
+            false
+        } else {
+            self.yaml()["omit_absent_event"].as_bool().unwrap()
+        }
+    }
+
+    fn fragment_end_bias(&self) -> bool {
+        if self.yaml()["fragment_end_bias"].is_badvalue() {
+            false
+        } else {
+            self.yaml()["fragment_end_bias"].as_bool().unwrap()
         }
     }
 
@@ -265,6 +296,7 @@ pub trait Testcase {
                         omit_strand_bias: self.omit_strand_bias(),
                         omit_read_orientation_bias: self.omit_read_orientation_bias(),
                         omit_read_position_bias: self.omit_read_position_bias(),
+                        fragment_end_bias: self.fragment_end_bias(),
                         omit_softclip_bias: self.omit_softclip_bias(),
                         omit_homopolymer_artifact_detection: self
                             .omit_homopolymer_artifact_detection(),
@@ -292,6 +324,7 @@ pub trait Testcase {
                         },
                         log_mode: "default".to_owned(),
                         full_prior: false,
+                        omit_absent_event: self.omit_absent_event_yaml(),
                     },
                 };
 
@@ -310,6 +343,7 @@ pub trait Testcase {
                         omit_homopolymer_artifact_detection: self
                             .omit_homopolymer_artifact_detection(),
                         omit_alt_locus_bias: self.omit_alt_locus_bias(),
+                        fragment_end_bias: self.fragment_end_bias(),
                         output: Some(self.output()),
                         propagate_info_fields: Vec::new(),
                         mode: VariantCallMode::TumorNormal {
@@ -321,6 +355,7 @@ pub trait Testcase {
                         },
                         log_mode: "default".to_owned(),
                         full_prior: false,
+                        omit_absent_event: self.omit_absent_event_yaml(),
                     },
                 };
 
@@ -333,14 +368,32 @@ pub trait Testcase {
         let mut reader = bcf::Reader::from_path(self.output()).unwrap();
         let mut calls = reader.records().map(|r| r.unwrap()).collect_vec();
 
-        let calls: Box<dyn Iterator<Item = &mut bcf::Record>> =
+        let records_to_test =
             if utils::is_bnd(&mut calls[0]).expect("bug: failed to check for breakend") {
-                Box::new(calls.iter_mut())
+                RecordsToTest::All
             } else {
-                Box::new(calls.iter_mut().skip(self.test_record_index()).take(1))
+                self.records_to_test()
             };
+        let calls = calls
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, _)| match &records_to_test {
+                RecordsToTest::All => true,
+                RecordsToTest::Indices(indices) => indices.contains(i),
+            })
+            .map(|(_, call)| call);
 
         for call in calls {
+            if let Some(ids) = self.yaml()["expected"]["missing_info_fields"].as_vec() {
+                for id in ids.iter().filter_map(|id| id.as_str()) {
+                    assert!(
+                        !matches!(call.info(id.as_bytes()).float(), Ok(Some(_))),
+                        "INFO field {} is present, but expected to be missing",
+                        id
+                    );
+                }
+            }
+
             let afs = call.format(b"AF").float().unwrap();
             if let Some(exprs) = self.yaml()["expected"]["allelefreqs"].as_vec() {
                 for expr in exprs.iter() {
@@ -368,15 +421,20 @@ pub trait Testcase {
                             let id = values.get("ID").unwrap().clone();
                             if id.starts_with("PROB_") {
                                 if let Ok(Some(values)) = call.info(id.as_bytes()).float() {
-                                    // expressions framework does not handle
-                                    // comparisons with infinity correctly
                                     let phred_prob = values[0];
-                                    eprintln!("True value for {id}: {phred_prob}");
-                                    expr = expr.value(id.clone(), phred_prob);
+                                    let plain_prob = Prob::from(PHREDProb(phred_prob as f64));
+                                    // expressions framework does not handle
+                                    // comparisons with infinity correctly, thus we store a very
+                                    // high value instead.
                                     expr = expr.value(
-                                        format!("PLAIN_{id}"),
-                                        Prob::from(PHREDProb(phred_prob as f64)),
+                                        id.clone(),
+                                        if phred_prob.is_infinite() {
+                                            f32::MAX
+                                        } else {
+                                            phred_prob
+                                        },
                                     );
+                                    expr = expr.value(format!("PLAIN_{id}"), plain_prob);
                                 }
                             }
                         }

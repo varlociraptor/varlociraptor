@@ -458,91 +458,16 @@ impl Formula {
                 for operand in operands.iter_mut() {
                     operand.sort();
                 }
-
                 operands.sort();
-                operands.sort_by(|a, b| {
-                    let key = |f: &Formula| match f {
-                        Formula::Terminal(FormulaTerminal::Log2FoldChange { sample_a, .. }) => {
-                            (0, sample_a.clone())
-                        }
-                        Formula::Terminal(FormulaTerminal::Atom { sample, .. }) => {
-                            (1, sample.clone())
-                        }
-                        _ => (2, String::new()),
-                    };
 
-                    key(a).cmp(&key(b))
+                operands.sort_by_key(|f| match f {
+                    Formula::Terminal(FormulaTerminal::Log2FoldChange { .. }) => 0,
+
+                    _ => 1,
                 });
             }
-            _ => {}
+            _ => (),
         }
-    }
-
-    fn compute_included_samples(&self, included: &mut HashSet<String>) {
-        match self {
-            Formula::Conjunction { operands } | Formula::Disjunction { operands } => {
-                for operand in operands {
-                    operand.compute_included_samples(included);
-                }
-            }
-
-            Formula::Terminal(FormulaTerminal::Atom { sample, .. }) => {
-                included.insert(sample.clone());
-            }
-
-            _ => {}
-        }
-    }
-
-    /// Add missing samples to the formula based on the given scenario.
-    pub fn add_missing_samples(&mut self, scenario: &Scenario, contig: &str) -> Result<()> {
-        // If the formula is false we do not need to add anything since it will always evaluate to false
-        if matches!(self, Formula::Terminal(FormulaTerminal::False)) {
-            return Ok(());
-        }
-
-        // Collect all samples already present
-        let mut included_samples = HashSet::new();
-        self.compute_included_samples(&mut included_samples);
-
-        // Add missing samples
-        for (name, sample) in scenario.samples() {
-            if !included_samples.contains(name) {
-                included_samples.insert(name.clone());
-                // Collect all possible VAFs for this sample on the given contig
-                let mut operands: Vec<Formula> = sample
-                    .contig_universe(contig, scenario.species())?
-                    .iter()
-                    .map(|vafs| {
-                        Formula::Terminal(FormulaTerminal::Atom {
-                            sample: name.clone(),
-                            vafs: vafs.clone(),
-                        })
-                    })
-                    .collect();
-                // If there is only one possible VAF, just use that one, otherwise make a disjunction
-                let new_sample_term = match operands.len() {
-                    0 => unreachable!("contig_universe must not be empty"),
-                    1 => operands.pop().unwrap(),
-                    _ => Formula::Disjunction { operands },
-                };
-                // Add the missing sample term as a conjunction to the existing formula
-                match self {
-                    Formula::Conjunction { operands } => {
-                        operands.push(new_sample_term);
-                    }
-                    _ => {
-                        let existing =
-                            std::mem::replace(self, Formula::Conjunction { operands: vec![] });
-
-                        *self = Formula::Conjunction {
-                            operands: vec![existing, new_sample_term],
-                        };
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn normalize(&self, scenario: &Scenario, contig: &str) -> Result<NormalizedFormula> {
@@ -555,7 +480,6 @@ impl Formula {
             .merge_atoms()
             .simplify();
         simplified.strip_false();
-        simplified.add_missing_samples(scenario, contig)?;
         simplified.sort();
         Ok(simplified.to_normalized_formula())
     }
@@ -586,10 +510,10 @@ impl Formula {
                     if let Some(formula) = scenario.expressions().get(identifier) {
                         if *negated {
                             Formula::Negation {
-                                operand: Box::new(formula.clone()),
+                                operand: Box::new(formula.expand_expressions(scenario)?),
                             }
                         } else {
-                            formula.clone()
+                            formula.expand_expressions(scenario)?
                         }
                     } else {
                         return Err(errors::Error::UndefinedExpression {
@@ -1128,6 +1052,52 @@ impl VAFSpectrum {
             VAFSpectrum::Range(range) => range.is_complete(),
         }
     }
+
+    /// Intersection of two spectra. Returns an empty spectrum if they are disjoint.
+    pub(crate) fn intersect(&self, other: &VAFSpectrum) -> VAFSpectrum {
+        match (self, other) {
+            (VAFSpectrum::Range(a), VAFSpectrum::Range(b)) => {
+                let r = a.intersect(b);
+                if r.is_empty() {
+                    VAFSpectrum::empty()
+                } else if r.is_singleton() {
+                    VAFSpectrum::singleton(r.start)
+                } else {
+                    VAFSpectrum::Range(r)
+                }
+            }
+            (VAFSpectrum::Range(r), VAFSpectrum::Set(s))
+            | (VAFSpectrum::Set(s), VAFSpectrum::Range(r)) => {
+                VAFSpectrum::Set(s.iter().filter(|v| r.contains(**v)).cloned().collect())
+            }
+            (VAFSpectrum::Set(a), VAFSpectrum::Set(b)) => {
+                VAFSpectrum::Set(a.intersection(b).cloned().collect())
+            }
+        }
+    }
+
+    /// Pick a representative allele frequency that is contained in this spectrum, or `None` if the
+    /// spectrum is empty (or, for a range, if no representable value lies within it). For ranges,
+    /// the midpoint is preferred; when it rounds onto an excluded bound, an included bound is used
+    /// instead.
+    pub(crate) fn representative(&self) -> Option<AlleleFreq> {
+        match self {
+            VAFSpectrum::Set(s) => s.iter().next().copied(),
+            VAFSpectrum::Range(r) => {
+                if r.is_empty() {
+                    None
+                } else if r.is_singleton() {
+                    Some(r.start)
+                } else {
+                    let midpoint = AlleleFreq((*r.start + *r.end) / 2.0);
+                    [midpoint, r.start, r.end]
+                        .iter()
+                        .copied()
+                        .find(|vaf| r.contains(*vaf))
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, TypedBuilder, Hash, CopyGetters)]
@@ -1247,16 +1217,7 @@ impl VAFRange {
 
     pub(crate) fn observable_min(&self, n_obs: usize) -> AlleleFreq {
         let min_vaf = if n_obs < 10 || !self.is_adjustment_possible(n_obs) {
-            if self.left_exclusive {
-                let start = *self.start + f64::EPSILON;
-                if start >= *self.end {
-                    self.start
-                } else {
-                    AlleleFreq(start)
-                }
-            } else {
-                self.start
-            }
+            self.start
         } else {
             let obs_count = Self::expected_observation_count(self.start, n_obs);
             let adjust_allelefreq = |obs_count: f64| AlleleFreq(obs_count.ceil() / n_obs as f64);
@@ -1292,16 +1253,7 @@ impl VAFRange {
             "bug: observable_max may not be called if end=0.0."
         );
         if n_obs < 10 || !self.is_adjustment_possible(n_obs) {
-            if self.right_exclusive {
-                let end = *self.end - f64::EPSILON;
-                if end <= *self.start {
-                    self.end
-                } else {
-                    AlleleFreq(end)
-                }
-            } else {
-                self.end
-            }
+            self.end
         } else {
             let mut obs_count = Self::expected_observation_count(self.end, n_obs);
             if self.right_exclusive && obs_count % 1.0 == 0.0 {
@@ -1689,8 +1641,29 @@ fn parse_cmp_op(pair: Pair<Rule>) -> ComparisonOperator {
 #[cfg(test)]
 mod test {
     use crate::grammar::Scenario;
-    use crate::grammar::{Formula, VAFRange};
+    use crate::grammar::{Formula, VAFRange, VAFSpectrum};
     use crate::variants::model::AlleleFreq;
+
+    #[test]
+    fn representative_of_narrow_exclusive_range_is_contained() {
+        // The midpoint of this range rounds to 1.0, which the range excludes.
+        let range = VAFRange {
+            inner: AlleleFreq(0.9999999999999999)..AlleleFreq(1.0),
+            left_exclusive: false,
+            right_exclusive: true,
+        };
+        let spectrum = VAFSpectrum::Range(range.clone());
+        let vaf = spectrum.representative().expect("non-empty range");
+        assert!(range.contains(vaf), "{} is not in {:?}", vaf, spectrum);
+
+        // Both bounds excluded and nothing representable in between: no witness.
+        let range = VAFRange {
+            inner: AlleleFreq(0.9999999999999999)..AlleleFreq(1.0),
+            left_exclusive: true,
+            right_exclusive: true,
+        };
+        assert_eq!(VAFSpectrum::Range(range).representative(), None);
+    }
 
     #[test]
     fn test_vaf_range_overlap() {
