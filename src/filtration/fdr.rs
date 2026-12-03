@@ -186,12 +186,6 @@ where
                 event.name()
             );
         }
-        if inbcf_reader.header().info_type(tag.as_bytes()).is_err() {
-            bail!(
-                "Event {} given via --as-artifact is not present in the BCF header.",
-                event.name()
-            );
-        }
     }
     let as_artifact_tags = utils::events_to_tags(&as_artifact);
     if !smart && artifact_as.is_none() && !as_artifact.is_empty() {
