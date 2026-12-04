@@ -2,6 +2,13 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
+## [8.13.1](https://github.com/varlociraptor/varlociraptor/compare/v8.13.0...v8.13.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* allow events given to --as-artifact to be missing ([c50d8c5](https://github.com/varlociraptor/varlociraptor/commit/c50d8c53b1cdbce65499e5a6e31d82cb9d690c5b))
+
 ## [8.13.0](https://github.com/varlociraptor/varlociraptor/compare/v8.12.1...v8.13.0) (2026-11-24)
 
 
