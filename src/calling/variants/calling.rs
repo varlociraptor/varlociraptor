@@ -38,7 +38,7 @@ use crate::variants::model::modes::generic::{
     self, GenericLikelihood, GenericModelBuilder, GenericPosterior,
 };
 use crate::variants::model::prior::{Inheritance, Prior};
-use crate::variants::model::{self, Event, VariantPrecision};
+use crate::variants::model::{self, Conversion, Event, VariantPrecision};
 use crate::variants::model::{bias::Artifacts, AlleleFreq};
 use crate::variants::model::{Contamination, HaplotypeIdentifier};
 
@@ -74,6 +74,7 @@ where
     outbcf: Option<PathBuf>,
     aux_info_fields: Vec<Vec<u8>>,
     contaminations: grammar::SampleInfo<Option<Contamination>>,
+    conversions: grammar::SampleInfo<Option<Conversion>>,
     resolutions: grammar::SampleInfo<grammar::Resolution>,
     fragment_end_bias: grammar::SampleInfo<bool>,
     prior: Pr,
@@ -330,6 +331,7 @@ where
             // TODO allow to define prior in the grammar
             .prior(self.prior.clone())
             .contaminations(self.contaminations.clone())
+            .conversions(self.conversions.clone())
             .resolutions(self.resolutions.clone())
             .fragment_end_bias(self.fragment_end_bias.clone())
             .build()
@@ -1196,6 +1198,7 @@ where
         .scenario(scenario)
         .prior(prior)
         .contaminations(sample_infos.contaminations)
+        .conversions(sample_infos.conversions)
         .resolutions(sample_infos.resolutions)
         .fragment_end_bias(fragment_end_bias)
         .haplotype_feature_index(haplotype_feature_index)
@@ -1219,6 +1222,7 @@ where
 pub(crate) struct SampleInfos {
     uniform_prior: grammar::SampleInfo<bool>,
     contaminations: grammar::SampleInfo<Option<Contamination>>,
+    conversions: grammar::SampleInfo<Option<Conversion>>,
     resolutions: grammar::SampleInfo<grammar::Resolution>,
     fragment_end_bias: grammar::SampleInfo<bool>,
     germline_mutation_rates: grammar::SampleInfo<Option<f64>>,
@@ -1232,6 +1236,7 @@ impl<'a> TryFrom<&'a grammar::Scenario> for SampleInfos {
 
     fn try_from(scenario: &grammar::Scenario) -> Result<Self> {
         let mut contaminations = scenario.sample_info();
+        let mut conversions = scenario.sample_info();
         let mut resolutions = scenario.sample_info();
         let mut fragment_end_bias = scenario.sample_info();
         let mut sample_names = scenario.sample_info();
@@ -1254,8 +1259,14 @@ impl<'a> TryFrom<&'a grammar::Scenario> for SampleInfos {
             } else {
                 None
             };
+
+            let conversion = sample.conversion().as_ref().map(|conversion| Conversion {
+                from: *conversion.from(),
+                to: *conversion.to(),
+            });
             uniform_prior = uniform_prior.push(sample_name, sample.has_uniform_prior());
             contaminations = contaminations.push(sample_name, contamination);
+            conversions = conversions.push(sample_name, conversion);
             resolutions = resolutions.push(sample_name, sample.resolution().to_owned());
             fragment_end_bias = fragment_end_bias.push(sample_name, *sample.fragment_end_bias());
             sample_names = sample_names.push(sample_name, sample_name.to_owned());
@@ -1305,6 +1316,7 @@ impl<'a> TryFrom<&'a grammar::Scenario> for SampleInfos {
         Ok(SampleInfos {
             uniform_prior: uniform_prior.build(),
             contaminations: contaminations.build(),
+            conversions: conversions.build(),
             resolutions: resolutions.build(),
             fragment_end_bias: fragment_end_bias.build(),
             germline_mutation_rates: germline_mutation_rates.build(),
