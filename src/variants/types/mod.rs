@@ -18,7 +18,7 @@ use crate::estimation::alignment_properties::AlignmentProperties;
 use crate::utils::homopolymers::HomopolymerErrorModel;
 use crate::utils::PROB_05;
 use crate::variants::evidence::observations::read_observation::{
-    AlignmentRecord, Evidence, Observable, ReadObservation, Strand,
+    AlignmentRecord, DuplexStrands, Evidence, Observable, ReadObservation, Strand,
 };
 use crate::variants::sample;
 
@@ -65,6 +65,9 @@ pub(crate) struct AlleleSupport {
     homopolymer_indel_len: Option<i8>,
     #[getset(get_copy = "pub")]
     third_allele_evidence: Option<EditDistance>,
+    #[builder(default)]
+    #[getset(get_copy = "pub")]
+    duplex_strands: DuplexStrands,
 }
 
 impl AlleleSupport {
@@ -120,6 +123,16 @@ impl AlleleSupport {
             // We take the read position of the one supporting the alt allele,
             // i.e. other.
             self.read_position = other.read_position;
+        }
+
+        // METHOD: the strand families of a fragment are those of the mates supporting its allele,
+        // since agreement of both families on the reference base of one mate does not confirm the alt base of the other.
+        let self_alt = self.is_alt_support();
+        let other_alt = other.is_alt_support();
+        if self_alt == other_alt {
+            self.duplex_strands |= other.duplex_strands;
+        } else if other_alt {
+            self.duplex_strands = other.duplex_strands;
         }
 
         self.prob_ref_allele += other.prob_ref_allele;
