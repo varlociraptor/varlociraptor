@@ -223,6 +223,7 @@ testcase!(test_fgumi_duplex_orientation_skew, exact);
 testcase!(test_fgumi_duplex_single_strand_damage, exact);
 testcase!(test_fgumi_duplex_strand_disagreement, exact);
 testcase!(test_fgumi_duplex_strand_disagreement_tumor_only, exact);
+testcase!(test_fgumi_duplex_singleton, exact);
 
 fn basedir(test: &str) -> String {
     format!("tests/resources/{}", test)

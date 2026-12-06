@@ -76,6 +76,8 @@ testcase() {
 
 # true variant, all consensus records in F1R2 orientation
 testcase test_fgumi_duplex_orientation_skew 1,1,1 "" "" --op duplex:6:F1R2
+# true variant in a single duplex molecule
+testcase test_fgumi_duplex_singleton 1,1,1 "" "" --op duplex:1:any
 # single-strand damage, masked by the consensus filter
 testcase test_fgumi_duplex_single_strand_damage 1,1,1 --require-single-strand-agreement "" \
     --op a:6:any
