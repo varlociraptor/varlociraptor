@@ -664,6 +664,7 @@ where
 /// When singleton evidence is found, both `prob_alt_adj` and `prob_ref_adj` of the observation
 /// are set to 0.5 (PROB_05) to reflect the increased uncertainty that the variant could be
 /// an artifact like a PCR error.
+/// Duplex-confirmed observations are left unchanged.
 pub(crate) fn adjust_singleton_evidence(pileups: &mut [Pileup]) -> bool {
     let mut alt_observations: Vec<&mut ReadObservation<_, _, _>> = pileups
         .iter_mut()
@@ -672,6 +673,10 @@ pub(crate) fn adjust_singleton_evidence(pileups: &mut [Pileup]) -> bool {
         .collect();
     if alt_observations.len() == 1 {
         let obs = alt_observations.first_mut().unwrap();
+        // METHOD: agreement of both strand families of a duplex consensus read rules out PCR errors after strand separation.
+        if obs.duplex_confirmed() {
+            return false;
+        }
         obs.prob_alt_adj = Some(*PROB_05);
         obs.prob_ref_adj = Some(*PROB_05);
         true
