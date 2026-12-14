@@ -255,12 +255,11 @@ pub(crate) fn tags_prob_aggregate(
         }
 
         // cumulative sum over the tags, with a leading zero, such that cumsum[i] = sum of the first i tags
-        let mut cumsum = vec![LogProb::ln_zero()];
-        cumsum.extend(LogProb::ln_cumsum_exp(
-            tag_probs
-                .iter()
-                .map(|tag_prob| tag_prob[allele].unwrap_or_else(LogProb::ln_zero)),
-        ));
+        let cumsum = std::iter::once(LogProb::ln_zero())
+            .chain(LogProb::ln_cumsum_exp(tag_probs.iter().map(|tag_prob| {
+                tag_prob[allele].unwrap_or_else(LogProb::ln_zero)
+            })))
+            .collect_vec();
 
         // sum of the window of k tags starting at i is cumsum[i + k] - cumsum[i]
         let mut max_prob = LogProb::ln_zero();
