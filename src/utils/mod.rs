@@ -243,7 +243,7 @@ pub(crate) fn tags_prob_aggregate(
     // Probabilities of each single tag
     let tag_probs = tags
         .iter()
-        .map(|tag| tags_prob_sum(record, std::slice::from_ref(tag), vartype))
+        .map(|tag| tags_prob_sum(record, &with_artifact(std::slice::from_ref(tag)), vartype))
         .collect::<Result<Vec<_>>>()?;
 
     let mut max_probs = Vec::new();
