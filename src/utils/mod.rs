@@ -218,12 +218,24 @@ pub(crate) fn tags_prob_aggregate(
     tags: &[String],
     vartype: Option<&model::VariantType>,
     subsets: &EventSubsets,
+    artifact_as: Option<&str>,
+    as_artifact: &[String],
 ) -> Result<Vec<Option<LogProb>>> {
+    // count PROB_ARTIFACT and the additional artifact events (as_artifact) towards the artifact_as event, if contained in the given tags
+    let with_artifact = |tags: &[String]| {
+        let mut tags = tags.to_vec();
+        if artifact_as.is_some_and(|tag| tags.iter().any(|t| t == tag)) {
+            tags.push("PROB_ARTIFACT".to_owned());
+            tags.extend(as_artifact.iter().cloned());
+        }
+        tags
+    };
+
     let k = match subsets {
-        EventSubsets::All => return tags_prob_sum(record, tags, vartype),
+        EventSubsets::All => return tags_prob_sum(record, &with_artifact(tags), vartype),
         // a single window covering all tags is the same as summing up all tags
         EventSubsets::Adjacent(k) if *k >= tags.len() => {
-            return tags_prob_sum(record, tags, vartype)
+            return tags_prob_sum(record, &with_artifact(tags), vartype)
         }
         EventSubsets::Adjacent(k) => *k,
     };
@@ -286,11 +298,15 @@ where
 /// * `events` - the set of events to sum up for a particular site
 /// * `vartype` - the variant type to consider
 /// * `subsets` - how to aggregate the event probabilities per record
+/// * `artifact_as` - tag of an event (contained in `events`) the artifact probability is counted towards
+/// * `as_artifact` - tags of additional events that are treated like the ARTIFACT event
 pub(crate) fn collect_prob_dist<E>(
     calls: &mut bcf::Reader,
     events: &[E],
     vartype: Option<&model::VariantType>,
     subsets: &EventSubsets,
+    artifact_as: Option<&str>,
+    as_artifact: &[String],
 ) -> Result<Vec<NotNan<f64>>>
 where
     E: Event,
@@ -314,9 +330,16 @@ where
             }
         }
 
-        for p in (tags_prob_aggregate(&mut record, &tags, vartype, subsets)?)
-            .into_iter()
-            .flatten()
+        for p in (tags_prob_aggregate(
+            &mut record,
+            &tags,
+            vartype,
+            subsets,
+            artifact_as,
+            as_artifact,
+        )?)
+        .into_iter()
+        .flatten()
         {
             prob_dist.push(NotNan::new(*p)?);
         }
@@ -340,6 +363,8 @@ where
 /// * `smart` - if true, use a smart thresholding strategy that just filters based on presence with the threshold
 ///             and then keeps records whether the sum of the event probabilities exceeds 50%.
 /// * `subsets` - how to aggregate the event probabilities per record
+/// * `artifact_as` - tag of an event (contained in `events`) the artifact probability is counted towards.
+/// * `as_artifact` - tags of additional events that are treated like the ARTIFACT event.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn filter_by_threshold<E: Event>(
     calls: &mut bcf::Reader,
@@ -350,6 +375,8 @@ pub(crate) fn filter_by_threshold<E: Event>(
     smart: bool,
     smart_retain_artifacts: bool,
     subsets: &EventSubsets,
+    artifact_as: Option<&str>,
+    as_artifact: &[String],
 ) -> Result<()> {
     let mut breakend_event_decisions = HashMap::new();
 
@@ -357,10 +384,15 @@ pub(crate) fn filter_by_threshold<E: Event>(
     let mut absent_and_artifact_tags = vec!["PROB_ABSENT".to_owned()];
     let retain_artifacts = smart && smart_retain_artifacts;
 
-    if !retain_artifacts {
-        // in this case, artifacts are unwanted and hence added to the absent case
+    if !retain_artifacts && artifact_as.is_none_or(|tag| tag == "PROB_ABSENT") {
+        // in this case, artifacts (incl. the additional artifact events) are unwanted and hence added to the absent case
         absent_and_artifact_tags.push("PROB_ARTIFACT".to_owned());
+        absent_and_artifact_tags.extend(as_artifact.iter().cloned());
     }
+    let is_defined = |tag: &str| calls.header().info_type(tag.as_bytes()).is_ok();
+    // skip tags not defined in the header (e.g. PROB_ABSENT for calls made with --omit-absent-event)
+    absent_and_artifact_tags.retain(|tag| is_defined(tag));
+
     let is_defined = |tag: &str| calls.header().info_type(tag.as_bytes()).is_ok();
     // skip tags not defined in the header (e.g. PROB_ABSENT for calls made with --omit-absent-event)
     absent_and_artifact_tags.retain(|tag| is_defined(tag));
@@ -373,11 +405,17 @@ pub(crate) fn filter_by_threshold<E: Event>(
             None
         };
 
-        let mut probs_events = tags_prob_aggregate(record, &tags, vartype, subsets)?;
+        let mut probs_events =
+            tags_prob_aggregate(record, &tags, vartype, subsets, artifact_as, as_artifact)?;
+
+        // tags of all artifact events, retained in case of retain_artifacts
+        let artifact_tags = std::iter::once("PROB_ARTIFACT".to_owned())
+            .chain(as_artifact.iter().cloned())
+            .collect_vec();
         if retain_artifacts {
             // in this case, artifact events are wanted, and hence added to the
             // queried events (separately, such that they are not adjacent to any event)
-            let probs_artifact = tags_prob_sum(record, &["PROB_ARTIFACT".to_owned()], vartype)?;
+            let probs_artifact = tags_prob_sum(record, &artifact_tags, vartype)?;
             for (p, a) in probs_events.iter_mut().zip(probs_artifact) {
                 *p = match (*p, a) {
                     (Some(p), Some(a)) => {
@@ -608,8 +646,15 @@ mod tests {
         let del = VariantType::Deletion(None);
 
         let mut del_calls_1 = bcf::Reader::from_path(test_file).unwrap();
-        let prob_del =
-            collect_prob_dist(&mut del_calls_1, &events, Some(&del), &EventSubsets::All).unwrap();
+        let prob_del = collect_prob_dist(
+            &mut del_calls_1,
+            &events,
+            Some(&del),
+            &EventSubsets::All,
+            None,
+            &[],
+        )
+        .unwrap();
         println!("prob_del[0]: {:?}", prob_del[0].into_inner());
         assert_eq!(prob_del.len(), 1);
         assert_relative_eq!(prob_del[0].into_inner(), Prob(0.8).ln(), epsilon = 0.000005);
@@ -620,6 +665,8 @@ mod tests {
             &absent_event,
             Some(&del),
             &EventSubsets::All,
+            None,
+            &[],
         )
         .unwrap();
         assert_eq!(prob_del_abs.len(), 1);
@@ -633,8 +680,15 @@ mod tests {
         let ins = VariantType::Insertion(None);
 
         let mut ins_calls_1 = bcf::Reader::from_path(test_file).unwrap();
-        let prob_ins =
-            collect_prob_dist(&mut ins_calls_1, &events, Some(&ins), &EventSubsets::All).unwrap();
+        let prob_ins = collect_prob_dist(
+            &mut ins_calls_1,
+            &events,
+            Some(&ins),
+            &EventSubsets::All,
+            None,
+            &[],
+        )
+        .unwrap();
         assert_eq!(prob_ins.len(), 1);
         assert_relative_eq!(prob_ins[0].into_inner(), Prob(0.2).ln(), epsilon = 0.000005);
 
@@ -644,6 +698,8 @@ mod tests {
             &absent_event,
             Some(&ins),
             &EventSubsets::All,
+            None,
+            &[],
         )
         .unwrap();
         assert_eq!(prob_ins_abs.len(), 1);

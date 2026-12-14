@@ -632,7 +632,7 @@ pub enum CallKind {
             This requires the scenario to define an event that contains VAF 0.0 in all samples."
         )]
         #[serde(default)]
-        no_absent: bool,
+        omit_absent_event: bool,
         #[structopt(
             long = "testcase-locus",
             help = "Create a test case for the given locus. Locus must be given in the form \
@@ -841,6 +841,19 @@ pub enum FilterMethod {
         )]
         #[serde(default)]
         subsets: EventSubsets,
+        #[structopt(
+            long,
+            conflicts_with = "smart-retain-artifacts",
+            help = "Count the probability of the ARTIFACT event towards the given event, e.g. the event (or bin) containing AF 0, such that artifacts are treated like the absence of the alteration. The event has to be one of the given --events."
+        )]
+        #[serde(default)]
+        artifact_as: Option<String>,
+        #[structopt(
+            long = "as-artifact",
+            help = "Additional events that shall be treated like the ARTIFACT event in every respect. In smart mode, their probabilities are added to the artifact probability, i.e. they count against presence, or are kept together with artifacts if --smart-retain-artifacts is set. With --artifact-as, they are counted towards the given event as well (also in strict mode). Otherwise, this has no effect in strict mode."
+        )]
+        #[serde(default)]
+        as_artifact: Vec<String>,
         #[structopt(long, help = "Minimum indel length to consider.")]
         minlen: Option<u64>,
         #[structopt(long, help = "Maximum indel length to consider (exclusive).")]
@@ -1091,7 +1104,7 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                     log_mode,
                     propagate_info_fields,
                     full_prior,
-                    no_absent,
+                    omit_absent_event,
                 } => {
                     let testcase_builder = if let Some(testcase_locus) = testcase_locus {
                         if let Some(testcase_prefix) = testcase_prefix {
@@ -1109,7 +1122,7 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                                     )
                                     .omit_alt_locus_bias(omit_alt_locus_bias)
                                     .fragment_end_bias(fragment_end_bias)
-                                    .no_absent(no_absent)
+                                    .omit_absent_event(omit_absent_event)
                                     .locus(&testcase_locus)?,
                             )
                         } else {
@@ -1176,7 +1189,7 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                                     DefaultCandidateFilter::new(),
                                     propagate_info_fields,
                                     full_prior,
-                                    no_absent,
+                                    omit_absent_event,
                                 )?;
                             } else {
                                 return Err(errors::Error::InvalidObservationsSpec.into());
@@ -1187,7 +1200,7 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                             normal_observations,
                             purity,
                         } => {
-                            if no_absent {
+                            if omit_absent_event {
                                 bail!(
                                     "--omit-absent-event is not supported in tumor-normal mode, because its \
                                      scenario has no event covering VAF 0.0 in all samples. Use the \
@@ -1313,6 +1326,8 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                 maxlen,
                 smart_retain_artifacts,
                 subsets,
+                artifact_as,
+                as_artifact,
             } => {
                 let events = events
                     .iter()
@@ -1341,6 +1356,11 @@ pub fn run(opt: Varlociraptor) -> Result<()> {
                     smart,
                     smart_retain_artifacts,
                     &subsets,
+                    artifact_as.map(|e| SimpleEvent::new(&e)).as_ref(),
+                    &as_artifact
+                        .iter()
+                        .map(|e| SimpleEvent::new(e))
+                        .collect_vec(),
                 )?;
             }
             FilterMethod::PosteriorOdds { ref events, odds } => {
