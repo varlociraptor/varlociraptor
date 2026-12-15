@@ -575,8 +575,11 @@ impl Likelihood<Cache> for GenericLikelihood {
 
                     match (conversion, &data.snv) {
                         (Some(conversion), Some(snv))
-                            if snv.refbase == conversion.from && snv.altbase == conversion.to =>
+                            if snv.refbase == conversion.from
+                                && snv.altbase == conversion.to
+                                && contaminated_event.primary.allele_freq.into_inner() < 1.0 =>
                         {
+                            let theta = contaminated_event.primary.allele_freq.into_inner();
                             let density = |_, conversion_rate| {
                                 let mut ev = contaminated_event.clone();
                                 ev.primary.allele_freq += conversion_rate;
@@ -586,9 +589,11 @@ impl Likelihood<Cache> for GenericLikelihood {
                             LogProb::ln_simpsons_integrate_exp(
                                 density,
                                 0.0,
-                                1.0 - contaminated_event.primary.allele_freq.into_inner(),
+                                1.0 - theta,
                                 11,
                             )
+                            // Normalize on the interval width (1 - theta)
+                                - LogProb((1.0 - theta).ln())
                         }
                         _ => likelihood_model.compute(&contaminated_event, pileup, sample_cache),
                     }
@@ -606,22 +611,22 @@ impl Likelihood<Cache> for GenericLikelihood {
                     };
                     match (conversion, &data.snv) {
                         (Some(conversion), Some(snv))
-                            if snv.refbase == conversion.from && snv.altbase == conversion.to =>
+                            if snv.refbase == conversion.from
+                                && snv.altbase == conversion.to
+                                // If the allele frequency is 1.0, then the variant is fixed and there is no room for conversion. We can't divide by zero (the interval width) in this case, so we skip the integration and just compute the likelihood directly.
+                                && event.allele_freq.into_inner() < 1.0 =>
                         {
-                            let density = |_, conversion_rate| {
+                            let theta = event.allele_freq.into_inner();
+                            let density = |_, zeta| {
                                 let mut ev = event.clone();
-                                ev.allele_freq += conversion_rate;
-
+                                ev.allele_freq += zeta;
                                 likelihood_model.compute(&ev, pileup, sample_cache)
                             };
-                            LogProb::ln_simpsons_integrate_exp(
-                                density,
-                                0.0,
-                                1.0 - event.allele_freq.into_inner(),
-                                11,
-                            )
+                            LogProb::ln_simpsons_integrate_exp(density, 0.0, 1.0 - theta, 11)
+                            // Normalize on the interval width (1 - theta)
+                                - LogProb((1.0 - theta).ln())
                         }
-                        _ => likelihood_model.compute(event, pileup, sample_cache),
+                        _ => likelihood_model.compute(event, pileup, sample_cache), // θ = 1 and conversion or no conversion
                     }
                 }
             };
