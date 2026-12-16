@@ -35,18 +35,28 @@ impl Data {
     }
 }
 
+/// Likelihood caches of a sample: (cache, cache for the converted part of the pileup).
 #[derive(Debug)]
 pub(crate) enum CacheEntry {
-    ContaminatedSample(likelihood::ContaminatedSampleCache),
-    SingleSample(likelihood::SingleSampleCache),
+    ContaminatedSample(
+        likelihood::ContaminatedSampleCache,
+        likelihood::ContaminatedSampleCache,
+    ),
+    SingleSample(likelihood::SingleSampleCache, likelihood::SingleSampleCache),
 }
 
 impl CacheEntry {
     fn new(contaminated: bool) -> Self {
         if contaminated {
-            CacheEntry::ContaminatedSample(likelihood::ContaminatedSampleCache::new(10000))
+            CacheEntry::ContaminatedSample(
+                likelihood::ContaminatedSampleCache::new(10000),
+                likelihood::ContaminatedSampleCache::new(10000),
+            )
         } else {
-            CacheEntry::SingleSample(likelihood::SingleSampleCache::new(10000))
+            CacheEntry::SingleSample(
+                likelihood::SingleSampleCache::new(10000),
+                likelihood::SingleSampleCache::new(10000),
+            )
         }
     }
 }
@@ -562,15 +572,17 @@ fn converted_strand(
     }
 }
 
-/// Likelihood of the pileup with the conversion integrated out.
-fn likelihood_with_conversion<L>(
+/// `likelihood_at(zeta, pileup, cache)` computes the likelihood of the given pileup at theta + zeta, using the given cache. Since the converted and the not converted part are different pileups, each of them uses its own cache.
+fn likelihood_with_conversion<C, L>(
     theta: f64,
     converted_strand: ConvertedStrand,
     pileup: &Pileup,
+    cache_converted: &mut C,
+    cache_not_converted: &mut C,
     mut likelihood_at: L,
 ) -> LogProb
 where
-    L: FnMut(f64, &Pileup) -> LogProb,
+    L: FnMut(f64, &Pileup, &mut C) -> LogProb,
 {
     let (forward, reverse) = pileup.split_by_strand();
     let (pileup_converted, pileup_not_converted) = match converted_strand {
@@ -579,11 +591,11 @@ where
     };
 
     // Not converted observations: likelihood at theta (i.e. zeta = 0).
-    let likelihood_not_converted = likelihood_at(0.0, &pileup_not_converted);
+    let likelihood_not_converted = likelihood_at(0.0, &pileup_not_converted, cache_not_converted);
 
     // Converted observations: average likelihood over zeta in [0, 1 - theta],
     let likelihood_converted = LogProb::ln_simpsons_integrate_exp(
-        |_, zeta| likelihood_at(zeta, &pileup_converted),
+        |_, zeta| likelihood_at(zeta, &pileup_converted, cache_converted),
         0.0,
         1.0 - theta,
         11,
@@ -625,7 +637,11 @@ impl Likelihood<Cache> for GenericLikelihood {
                 } => {
                     let cache_entry = cache.entry(sample).or_insert_with(|| CacheEntry::new(true));
 
-                    let CacheEntry::ContaminatedSample(ref mut sample_cache) = cache_entry else {
+                    let CacheEntry::ContaminatedSample(
+                        ref mut sample_cache,
+                        ref mut converted_cache,
+                    ) = cache_entry
+                    else {
                         unreachable!();
                     };
 
@@ -638,15 +654,20 @@ impl Likelihood<Cache> for GenericLikelihood {
                     match converted_strand(conversion, &data.snv, theta) {
                         Some(converted_strand) => {
                             // Likelihood of a (part of the) pileup at theta + zeta.
-                            let likelihood_at = |zeta: f64, pileup_part: &Pileup| {
-                                let mut ev = contaminated_event.clone();
-                                ev.primary.allele_freq += zeta;
-                                likelihood_model.compute(&ev, pileup_part, sample_cache)
-                            };
+                            let likelihood_at =
+                                |zeta: f64,
+                                 pileup_part: &Pileup,
+                                 cache: &mut likelihood::ContaminatedSampleCache| {
+                                    let mut ev = contaminated_event.clone();
+                                    ev.primary.allele_freq += zeta;
+                                    likelihood_model.compute(&ev, pileup_part, cache)
+                                };
                             likelihood_with_conversion(
                                 theta,
                                 converted_strand,
                                 pileup,
+                                converted_cache,
+                                sample_cache,
                                 likelihood_at,
                             )
                         }
@@ -661,7 +682,9 @@ impl Likelihood<Cache> for GenericLikelihood {
                         .entry(sample)
                         .or_insert_with(|| CacheEntry::new(false));
 
-                    let CacheEntry::SingleSample(ref mut sample_cache) = cache_entry else {
+                    let CacheEntry::SingleSample(ref mut sample_cache, ref mut converted_cache) =
+                        cache_entry
+                    else {
                         unreachable!();
                     };
                     let theta = event.allele_freq.into_inner();
@@ -669,15 +692,20 @@ impl Likelihood<Cache> for GenericLikelihood {
                     match converted_strand(conversion, &data.snv, theta) {
                         Some(converted_strand) => {
                             // Likelihood of a (part of the) pileup at theta + zeta.
-                            let likelihood_at = |zeta: f64, pileup_part: &Pileup| {
-                                let mut ev = event.clone();
-                                ev.allele_freq += zeta;
-                                likelihood_model.compute(&ev, pileup_part, sample_cache)
-                            };
+                            let likelihood_at =
+                                |zeta: f64,
+                                 pileup_part: &Pileup,
+                                 cache: &mut likelihood::SingleSampleCache| {
+                                    let mut ev = event.clone();
+                                    ev.allele_freq += zeta;
+                                    likelihood_model.compute(&ev, pileup_part, cache)
+                                };
                             likelihood_with_conversion(
                                 theta,
                                 converted_strand,
                                 pileup,
+                                converted_cache,
+                                sample_cache,
                                 likelihood_at,
                             )
                         }
