@@ -579,6 +579,7 @@ impl Likelihood<Cache> for GenericLikelihood {
                                 && snv.altbase == conversion.to
                                 && contaminated_event.primary.allele_freq.into_inner() < 1.0 =>
                         {
+                            let (pileup_forward, pileup_reverse) = pileup.split_by_strand();
                             let theta = contaminated_event.primary.allele_freq.into_inner();
                             let density = |_, conversion_rate| {
                                 let mut ev = contaminated_event.clone();
@@ -593,7 +594,7 @@ impl Likelihood<Cache> for GenericLikelihood {
                                 11,
                             )
                             // Normalize on the interval width (1 - theta)
-                                - LogProb((1.0 - theta).ln())
+                            - LogProb((1.0 - theta).ln())
                         }
                         _ => likelihood_model.compute(&contaminated_event, pileup, sample_cache),
                     }
@@ -616,6 +617,7 @@ impl Likelihood<Cache> for GenericLikelihood {
                                 // If the allele frequency is 1.0, then the variant is fixed and there is no room for conversion. We can't divide by zero (the interval width) in this case, so we skip the integration and just compute the likelihood directly.
                                 && event.allele_freq.into_inner() < 1.0 =>
                         {
+                            let (pileup_forward, pileup_reverse) = pileup.split_by_strand();
                             let theta = event.allele_freq.into_inner();
                             let density = |_, zeta| {
                                 let mut ev = event.clone();
@@ -624,7 +626,7 @@ impl Likelihood<Cache> for GenericLikelihood {
                             };
                             LogProb::ln_simpsons_integrate_exp(density, 0.0, 1.0 - theta, 11)
                             // Normalize on the interval width (1 - theta)
-                                - LogProb((1.0 - theta).ln())
+                            - LogProb((1.0 - theta).ln())
                         }
                         _ => likelihood_model.compute(event, pileup, sample_cache), // θ = 1 and conversion or no conversion
                     }
