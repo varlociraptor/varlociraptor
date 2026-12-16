@@ -1,3 +1,4 @@
+use bio::alphabets::dna::complement;
 use bio::stats::bayesian::model::{Likelihood, Model, Posterior, Prior};
 use bio::stats::LogProb;
 use derive_builder::Builder;
@@ -532,6 +533,66 @@ impl GenericLikelihood {
     }
 }
 
+/// Original strand on which a conversion is visible at an SNV.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConvertedStrand {
+    Forward,
+    Reverse,
+}
+
+/// Original strand on which the given conversion can explain the given SNV
+fn converted_strand(
+    conversion: &Option<Conversion>,
+    snv: &Option<Snv>,
+    theta: f64,
+) -> Option<ConvertedStrand> {
+    // With theta = 1.0, the SNV is fixed and hence cannot be explained by a conversion.
+    if theta == 1.0 {
+        return None;
+    }
+    let (conversion, snv) = (conversion.as_ref()?, snv.as_ref()?);
+
+    if snv.refbase == conversion.from && snv.altbase == conversion.to {
+        Some(ConvertedStrand::Forward)
+    } else if snv.refbase == complement(conversion.from) && snv.altbase == complement(conversion.to)
+    {
+        Some(ConvertedStrand::Reverse)
+    } else {
+        None
+    }
+}
+
+/// Likelihood of the pileup with the conversion integrated out.
+fn likelihood_with_conversion<L>(
+    theta: f64,
+    converted_strand: ConvertedStrand,
+    pileup: &Pileup,
+    mut likelihood_at: L,
+) -> LogProb
+where
+    L: FnMut(f64, &Pileup) -> LogProb,
+{
+    let (forward, reverse) = pileup.split_by_strand();
+    let (pileup_converted, pileup_not_converted) = match converted_strand {
+        ConvertedStrand::Forward => (forward, reverse),
+        ConvertedStrand::Reverse => (reverse, forward),
+    };
+
+    // Not converted observations: likelihood at theta (i.e. zeta = 0).
+    let likelihood_not_converted = likelihood_at(0.0, &pileup_not_converted);
+
+    // Converted observations: average likelihood over zeta in [0, 1 - theta],
+    let likelihood_converted = LogProb::ln_simpsons_integrate_exp(
+        |_, zeta| likelihood_at(zeta, &pileup_converted),
+        0.0,
+        1.0 - theta,
+        11,
+        // Normalize by the width of the integration interval (1 - theta)
+    ) - LogProb((1.0 - theta).ln());
+
+    likelihood_converted + likelihood_not_converted
+}
+
 impl Likelihood<Cache> for GenericLikelihood {
     type Event = LikelihoodOperands;
     type Data = Data;
@@ -572,31 +633,24 @@ impl Likelihood<Cache> for GenericLikelihood {
                         primary: event.clone(),
                         secondary: operands.events[*by].clone(),
                     };
+                    let theta = contaminated_event.primary.allele_freq.into_inner();
 
-                    match (conversion, &data.snv) {
-                        (Some(conversion), Some(snv))
-                            if snv.refbase == conversion.from
-                                && snv.altbase == conversion.to
-                                && contaminated_event.primary.allele_freq.into_inner() < 1.0 =>
-                        {
-                            let (pileup_forward, pileup_reverse) = pileup.split_by_strand();
-                            let theta = contaminated_event.primary.allele_freq.into_inner();
-                            let density = |_, conversion_rate| {
+                    match converted_strand(conversion, &data.snv, theta) {
+                        Some(converted_strand) => {
+                            // Likelihood of a (part of the) pileup at theta + zeta.
+                            let likelihood_at = |zeta: f64, pileup_part: &Pileup| {
                                 let mut ev = contaminated_event.clone();
-                                ev.primary.allele_freq += conversion_rate;
-
-                                likelihood_model.compute(&ev, pileup, sample_cache)
+                                ev.primary.allele_freq += zeta;
+                                likelihood_model.compute(&ev, pileup_part, sample_cache)
                             };
-                            LogProb::ln_simpsons_integrate_exp(
-                                density,
-                                0.0,
-                                1.0 - theta,
-                                11,
+                            likelihood_with_conversion(
+                                theta,
+                                converted_strand,
+                                pileup,
+                                likelihood_at,
                             )
-                            // Normalize on the interval width (1 - theta)
-                            - LogProb((1.0 - theta).ln())
                         }
-                        _ => likelihood_model.compute(&contaminated_event, pileup, sample_cache),
+                        None => likelihood_model.compute(&contaminated_event, pileup, sample_cache),
                     }
                 }
                 SampleModel::Normal {
@@ -610,25 +664,24 @@ impl Likelihood<Cache> for GenericLikelihood {
                     let CacheEntry::SingleSample(ref mut sample_cache) = cache_entry else {
                         unreachable!();
                     };
-                    match (conversion, &data.snv) {
-                        (Some(conversion), Some(snv))
-                            if snv.refbase == conversion.from
-                                && snv.altbase == conversion.to
-                                // If the allele frequency is 1.0, then the variant is fixed and there is no room for conversion. We can't divide by zero (the interval width) in this case, so we skip the integration and just compute the likelihood directly.
-                                && event.allele_freq.into_inner() < 1.0 =>
-                        {
-                            let (pileup_forward, pileup_reverse) = pileup.split_by_strand();
-                            let theta = event.allele_freq.into_inner();
-                            let density = |_, zeta| {
+                    let theta = event.allele_freq.into_inner();
+
+                    match converted_strand(conversion, &data.snv, theta) {
+                        Some(converted_strand) => {
+                            // Likelihood of a (part of the) pileup at theta + zeta.
+                            let likelihood_at = |zeta: f64, pileup_part: &Pileup| {
                                 let mut ev = event.clone();
                                 ev.allele_freq += zeta;
-                                likelihood_model.compute(&ev, pileup, sample_cache)
+                                likelihood_model.compute(&ev, pileup_part, sample_cache)
                             };
-                            LogProb::ln_simpsons_integrate_exp(density, 0.0, 1.0 - theta, 11)
-                            // Normalize on the interval width (1 - theta)
-                            - LogProb((1.0 - theta).ln())
+                            likelihood_with_conversion(
+                                theta,
+                                converted_strand,
+                                pileup,
+                                likelihood_at,
+                            )
                         }
-                        _ => likelihood_model.compute(event, pileup, sample_cache), // θ = 1 and conversion or no conversion
+                        None => likelihood_model.compute(event, pileup, sample_cache),
                     }
                 }
             };
