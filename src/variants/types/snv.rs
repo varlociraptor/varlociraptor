@@ -3,21 +3,21 @@
 // This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::variants::evidence::bases::ref_mask;
+use anyhow::Result;
+use bio::alphabets::dna::iupac_mask;
+use bio::stats::LogProb;
+use bio_types::genome::{self, AbstractInterval, AbstractLocus};
 use std::cell::RefCell;
 use std::cmp;
 use std::ops::Range;
 use std::sync::Arc;
 
-use anyhow::Result;
-
-use bio::stats::LogProb;
-use bio_types::genome::{self, AbstractInterval, AbstractLocus};
-
 use crate::default_ref_base_emission;
 use crate::estimation::alignment_properties::AlignmentProperties;
 use crate::reference;
 use crate::utils;
-use crate::variants::evidence::bases::{is_ambiguous_base, prob_read_base};
+use crate::variants::evidence::bases::{is_ambiguous_base, prob_read_base, prob_read_base_miscall};
 use crate::variants::evidence::observations::read_observation::{AlignmentRecord, Strand};
 use crate::variants::evidence::realignment::edit_distance::EditDistance;
 use crate::variants::evidence::realignment::pairhmm::RefBaseEmission;
@@ -125,10 +125,22 @@ impl<R: Realigner> Snv<R> {
                 // retain its information (e.g. strand).
                 Strand::no_strand_info()
             };
+
+            let mask = iupac_mask(read_base);
+            let prob_converted = if read.is_converted_base(qpos as usize)
+                // If the read base is converted, we only consider it converted if it is compatible with both the REF and ALT base.
+                && mask & ref_mask(self.ref_base) != 0
+                && mask & ref_mask(self.alt_base) != 0
+            {
+                Some(prob_read_base_miscall(base_qual).ln_one_minus_exp())
+            } else {
+                None
+            };
             Ok(Some(
                 AlleleSupportBuilder::default()
                     .prob_ref_allele(prob_ref)
                     .prob_alt_allele(prob_alt)
+                    .prob_converted_base(prob_converted)
                     .strand(strand)
                     // METHOD: hardclips are not part of qpos, but they are part
                     // of the original read sequence. Hence, they have to be added

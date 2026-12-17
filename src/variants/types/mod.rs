@@ -55,6 +55,9 @@ use super::sampling_bias::FragmentSamplingBias;
 pub(crate) struct AlleleSupport {
     prob_ref_allele: LogProb,
     prob_alt_allele: LogProb,
+    #[builder(default)]
+    #[getset(get_copy = "pub")]
+    prob_converted_base: Option<LogProb>,
     #[getset(get_copy = "pub")]
     strand: Strand,
     #[builder(default)]
