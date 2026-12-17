@@ -506,6 +506,27 @@ impl GenericLikelihood {
     }
 }
 
+//  (Σ P(mapped correctly) · P(converted)) /  (Σ P(mapped correctly)).
+pub(crate) fn compute_zeta_max(pileup: &Pileup) -> AlleleFreq {
+    let mut n_converted = 0.0;
+    let mut n_mapped = 0.0;
+
+    for obs in pileup.read_observations() {
+        let p_map = obs.prob_mapping().exp();
+        n_mapped += p_map;
+
+        if let Some(p_conv) = obs.prob_converted {
+            n_converted += p_map * p_conv.exp();
+        }
+    }
+
+    if n_mapped > 0.0 {
+        AlleleFreq(n_converted / n_mapped)
+    } else {
+        AlleleFreq(0.0)
+    }
+}
+
 impl Likelihood<Cache> for GenericLikelihood {
     type Event = LikelihoodOperands;
     type Data = Data;
@@ -542,7 +563,8 @@ impl Likelihood<Cache> for GenericLikelihood {
                             primary: event.clone(),
                             secondary: operands.events[by].clone(),
                         };
-                        let zeta_max = AlleleFreq(0.0);
+                        let zeta_max = compute_zeta_max(pileup);
+
                         contaminated_event.primary.allele_freq =
                             max(zeta_max, contaminated_event.primary.allele_freq);
 
@@ -556,7 +578,7 @@ impl Likelihood<Cache> for GenericLikelihood {
                         .entry(sample)
                         .or_insert_with(|| CacheEntry::new(false))
                     {
-                        let zeta_max = AlleleFreq(0.0);
+                        let zeta_max = compute_zeta_max(pileup);
                         let mut event = event.clone();
                         event.allele_freq = max(zeta_max, event.allele_freq);
                         likelihood_model.compute(&event, pileup, cache)
