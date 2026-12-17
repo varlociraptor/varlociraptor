@@ -238,6 +238,7 @@ impl<R: realignment::Realigner + Clone + std::marker::Send + std::marker::Sync>
             "IS_MAX_MAPQ",
             "ALT_LOCUS",
             "THIRD_ALLELE_EVIDENCE",
+            "PROB_CONVERTED",
         ] {
             header.push_record(
                 format!("##INFO=<ID={},Number=.,Type=Integer,Description=\"Varlociraptor observations (binary encoded, meant for internal use only).\">", name).as_bytes()
@@ -960,6 +961,8 @@ pub fn read_observations(record: &mut bcf::Record) -> Result<Observations> {
     let alt_locus: Vec<AltLocus> = read_values(record, b"ALT_LOCUS", false)?;
     let third_allele_evidence: Vec<Option<u32>> =
         read_values(record, b"THIRD_ALLELE_EVIDENCE", false)?;
+    // Only present if --base-conversion was used during preprocessing (empty otherwise).
+    let prob_converted: Vec<Option<MiniLogProb>> = read_values(record, b"PROB_CONVERTED", true)?;
 
     let read_obs = (0..prob_mapping.len())
         .map(|i| {
@@ -981,7 +984,12 @@ pub fn read_observations(record: &mut bcf::Record) -> Result<Observations> {
                 .paired(paired[i as u64])
                 .is_max_mapq(is_max_mapq[i as u64])
                 .alt_locus(alt_locus[i])
-                .third_allele_evidence(third_allele_evidence[i]);
+                .third_allele_evidence(third_allele_evidence[i])
+                .prob_converted(
+                    prob_converted
+                        .get(i)
+                        .and_then(|prob| prob.as_ref().map(|prob| prob.to_logprob())),
+                );
 
             if is_homopolymer_indel {
                 obs.homopolymer_indel_len(homopolymer_indel_len[i])
@@ -1035,6 +1043,7 @@ pub(crate) fn write_observations(pileup: &Pileup, record: &mut bcf::Record) -> R
     let mut is_max_mapq: BitVec<u8> = BitVec::with_capacity(read_observations.len() as u64);
     let mut alt_locus = Vec::with_capacity(read_observations.len());
     let mut third_allele_evidence = Vec::with_capacity(read_observations.len());
+    let mut prob_converted: Vec<Option<MiniLogProb>> = Vec::with_capacity(read_observations.len());
 
     let encode_logprob = utils::MiniLogProb::new;
     for obs in read_observations {
@@ -1055,6 +1064,7 @@ pub(crate) fn write_observations(pileup: &Pileup, record: &mut bcf::Record) -> R
         is_max_mapq.push(obs.is_max_mapq);
         alt_locus.push(obs.alt_locus);
         third_allele_evidence.push(obs.third_allele_evidence);
+        prob_converted.push(obs.prob_converted.map(encode_logprob));
 
         prob_observable_at_homopolymer_artifact.push(
             obs.prob_observable_at_homopolymer_artifact
@@ -1108,6 +1118,10 @@ pub(crate) fn write_observations(pileup: &Pileup, record: &mut bcf::Record) -> R
     push_values(record, b"IS_MAX_MAPQ", &is_max_mapq)?;
     push_values(record, b"ALT_LOCUS", &alt_locus)?;
     push_values(record, b"THIRD_ALLELE_EVIDENCE", &third_allele_evidence)?;
+    if prob_converted.iter().any(|prob| prob.is_some()) {
+        // only record values if there is any converted base (i.e. with --base-conversion)
+        push_values(record, b"PROB_CONVERTED", &prob_converted)?;
+    }
 
     if prob_observable_at_homopolymer_artifact
         .iter()
@@ -1151,6 +1165,7 @@ pub(crate) fn remove_observation_header_entries(header: &mut bcf::Header) {
     header.remove_info(b"IS_MAX_MAPQ");
     header.remove_info(b"ALT_LOCUS");
     header.remove_info(b"THIRD_ALLELE_EVIDENCE");
+    header.remove_info(b"PROB_CONVERTED");
 }
 
 pub(crate) fn read_preprocess_options<P: AsRef<Path>>(bcfpath: P) -> Result<cli::Varlociraptor> {
