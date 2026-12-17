@@ -186,12 +186,23 @@ where
                 event.name()
             );
         }
-        if inbcf_reader.header().info_type(tag.as_bytes()).is_err() {
-            bail!(
-                "Event {} given via --as-artifact is not present in the BCF header.",
-                event.name()
-            );
-        }
+    }
+    // METHOD: events given via --as-artifact that are not present in the BCF header are skipped
+    let (as_artifact, missing_as_artifact): (Vec<_>, Vec<_>) =
+        as_artifact.into_iter().partition(|event| {
+            inbcf_reader
+                .header()
+                .info_type(event_to_tag(event).as_bytes())
+                .is_ok()
+        });
+    if !missing_as_artifact.is_empty() {
+        warn!(
+            "Skipping events given via --as-artifact that are not present in the BCF header: {}",
+            missing_as_artifact
+                .iter()
+                .map(|event| event.name())
+                .join(", ")
+        );
     }
     let as_artifact_tags = utils::events_to_tags(&as_artifact);
     if !smart && artifact_as.is_none() && !as_artifact.is_empty() {

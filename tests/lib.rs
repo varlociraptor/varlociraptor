@@ -240,6 +240,8 @@ fn control_fdr(
     smart: bool,
     smart_retain_artifacts: bool,
     vartype: Option<&varlociraptor::variants::model::VariantType>,
+    artifact_as: Option<&str>,
+    as_artifact: &[&str],
 ) {
     let basedir = basedir(test);
     let output = format!("{}/calls.filtered.bcf", basedir);
@@ -250,6 +252,9 @@ fn control_fdr(
             name: event_str.to_owned(),
         })
         .collect();
+    let to_event = |name: &str| varlociraptor::SimpleEvent {
+        name: name.to_owned(),
+    };
     varlociraptor::filtration::fdr::control_fdr(
         &format!("{}/calls.matched.bcf", basedir),
         Some(&output),
@@ -260,8 +265,8 @@ fn control_fdr(
         smart,
         smart_retain_artifacts,
         &varlociraptor::filtration::fdr::EventSubsets::All,
-        None,
-        &[],
+        artifact_as.map(to_event).as_ref(),
+        &as_artifact.iter().map(|&name| to_event(name)).collect_vec(),
     )
     .unwrap();
 }
@@ -300,6 +305,8 @@ fn test_fdr_control1() {
         Some(&varlociraptor::variants::model::VariantType::Deletion(
             Some(1..30),
         )),
+        None,
+        &[],
     );
     //assert_call_number("test_fdr_ev_1", 974);
 }
@@ -316,6 +323,8 @@ fn test_fdr_control2() {
         Some(&varlociraptor::variants::model::VariantType::Deletion(
             Some(1..30),
         )),
+        None,
+        &[],
     );
     assert_call_number("test_fdr_ev_2", 985);
 }
@@ -333,6 +342,8 @@ fn test_fdr_control3() {
         Some(&varlociraptor::variants::model::VariantType::Deletion(
             Some(1..30),
         )),
+        None,
+        &[],
     );
     assert_call_number("test_fdr_ev_3", 0);
 }
@@ -349,6 +360,8 @@ fn test_fdr_control4() {
         Some(&varlociraptor::variants::model::VariantType::Deletion(
             Some(1..30),
         )),
+        None,
+        &[],
     );
     assert_call_number("test_fdr_ev_4", 0);
 }
@@ -365,6 +378,8 @@ fn test_fdr_control_local1() {
         Some(&varlociraptor::variants::model::VariantType::Deletion(
             Some(1..30),
         )),
+        None,
+        &[],
     );
     assert_call_number("test_fdr_local1", 0);
 }
@@ -381,6 +396,8 @@ fn test_fdr_control_local2() {
         Some(&varlociraptor::variants::model::VariantType::Deletion(
             Some(1..30),
         )),
+        None,
+        &[],
     );
     assert_call_number("test_fdr_local2", 1);
 }
@@ -397,6 +414,9 @@ fn test_fdr_control_local2_smart() {
         Some(&varlociraptor::variants::model::VariantType::Deletion(
             Some(1..30),
         )),
+        None,
+        // Check if artifacts not present in BCF header are properly ignored
+        &["NOTTHERE"],
     );
     assert_call_number("test_fdr_local2_smart", 1);
 }
@@ -413,6 +433,9 @@ fn test_fdr_control_local2_smart_retain_artifacts() {
         Some(&varlociraptor::variants::model::VariantType::Deletion(
             Some(1..30),
         )),
+        None,
+        // Check if artifacts not present in BCF header are properly ignored
+        &["NOTTHERE"],
     );
     assert_call_number("test_fdr_local2_smart", 1);
 }
@@ -427,6 +450,9 @@ fn test_fdr_control_local3() {
         false,
         false,
         None,
+        None,
+        // Check if artifacts not present in BCF header are properly ignored
+        &["NOTTHERE"],
     );
     assert_call_number("test_fdr_local3", 0);
 }
