@@ -37,7 +37,7 @@ impl Data {
 #[derive(Debug)]
 pub(crate) enum CacheEntry {
     ContaminatedSample(likelihood::ContaminatedSampleCache),
-    SingleSample(likelihood::SingleSampleCache),
+    SingleSample(likelihood::SingleSampleCache, likelihood::SingleSampleCache),
 }
 
 impl CacheEntry {
@@ -45,7 +45,10 @@ impl CacheEntry {
         if contaminated {
             CacheEntry::ContaminatedSample(likelihood::ContaminatedSampleCache::new(10000))
         } else {
-            CacheEntry::SingleSample(likelihood::SingleSampleCache::new(10000))
+            CacheEntry::SingleSample(
+                likelihood::SingleSampleCache::new(10000),
+                likelihood::SingleSampleCache::new(10000),
+            )
         }
     }
 }
@@ -506,7 +509,8 @@ impl GenericLikelihood {
     }
 }
 
-//  (Σ P(mapped correctly) · P(converted)) /  (Σ P(mapped correctly)).
+/// Fraction of potentially converted observations in the given pileup:
+/// (Σ P(mapped correctly) · P(converted)) / (Σ P(mapped correctly)).
 pub(crate) fn compute_zeta_max(pileup: &Pileup) -> AlleleFreq {
     let mut n_converted = 0.0;
     let mut n_mapped = 0.0;
@@ -574,14 +578,38 @@ impl Likelihood<Cache> for GenericLikelihood {
                     }
                 }
                 SampleModel::Normal(ref likelihood_model) => {
-                    if let CacheEntry::SingleSample(ref mut cache) = cache
-                        .entry(sample)
-                        .or_insert_with(|| CacheEntry::new(false))
+                    if let CacheEntry::SingleSample(ref mut cache_forward, ref mut cache_reverse) =
+                        cache
+                            .entry(sample)
+                            .or_insert_with(|| CacheEntry::new(false))
                     {
-                        let zeta_max = compute_zeta_max(pileup);
-                        let mut event = event.clone();
-                        event.allele_freq = max(zeta_max, event.allele_freq);
-                        likelihood_model.compute(&event, pileup, cache)
+                        // TODO this takes much time even if most of the time there are no converted observations.
+                        let has_converted_observations = pileup
+                            .read_observations()
+                            .iter()
+                            .any(|obs| obs.prob_converted.is_some());
+
+                        if has_converted_observations {
+                            // conversions are only visible on one original strand. Hence, we
+                            // evaluate both strands separately. For each strand, theta is replaced by
+                            // max(zeta_max, theta), with zeta_max being the fraction of potentially
+                            // converted observations on that strand. On the converted strand, this
+                            // yields a plateau from 0 to zeta_max. On the other strand, there are no converted
+                            // observations, hence zeta_max = 0 and theta is used unchanged.
+                            let (forward, reverse) = pileup.split_by_strand();
+                            let likelihood_strand =
+                                |strand_pileup: &Pileup,
+                                 strand_cache: &mut likelihood::SingleSampleCache| {
+                                    let zeta_max = compute_zeta_max(strand_pileup);
+                                    let mut event = event.clone();
+                                    event.allele_freq = max(zeta_max, event.allele_freq);
+                                    likelihood_model.compute(&event, strand_pileup, strand_cache)
+                                };
+                            likelihood_strand(&forward, cache_forward)
+                                + likelihood_strand(&reverse, cache_reverse)
+                        } else {
+                            likelihood_model.compute(event, pileup, cache_forward)
+                        }
                     } else {
                         unreachable!();
                     }
