@@ -1,9 +1,3 @@
-use bio::stats::bayesian::model::{Likelihood, Model, Posterior, Prior};
-use bio::stats::LogProb;
-use derive_builder::Builder;
-use itertools::Itertools;
-use vec_map::{Values, VecMap};
-
 use crate::grammar::{self, VAFRange};
 use crate::utils::adaptive_integration;
 use crate::utils::log2_fold_change::{Log2FoldChange, Log2FoldChangePredicate};
@@ -13,7 +7,13 @@ use crate::variants::model;
 use crate::variants::model::likelihood;
 use crate::variants::model::likelihood::Event;
 use crate::variants::model::{bias::Artifacts, AlleleFreq, Contamination};
+use bio::stats::bayesian::model::{Likelihood, Model, Posterior, Prior};
+use bio::stats::LogProb;
+use derive_builder::Builder;
+use itertools::Itertools;
+use std::cmp::max;
 use std::ops::Index;
+use vec_map::{Values, VecMap};
 
 #[derive(new, Clone, Debug)]
 pub(crate) struct Snv {
@@ -538,14 +538,15 @@ impl Likelihood<Cache> for GenericLikelihood {
                     if let CacheEntry::ContaminatedSample(ref mut cache) =
                         cache.entry(sample).or_insert_with(|| CacheEntry::new(true))
                     {
-                        likelihood_model.compute(
-                            &likelihood::ContaminatedSampleEvent {
-                                primary: event.clone(),
-                                secondary: operands.events[by].clone(),
-                            },
-                            pileup,
-                            cache,
-                        )
+                        let mut contaminated_event = likelihood::ContaminatedSampleEvent {
+                            primary: event.clone(),
+                            secondary: operands.events[by].clone(),
+                        };
+                        let zeta_max = AlleleFreq(0.0);
+                        contaminated_event.primary.allele_freq =
+                            max(zeta_max, contaminated_event.primary.allele_freq);
+
+                        likelihood_model.compute(&contaminated_event, pileup, cache)
                     } else {
                         unreachable!();
                     }
@@ -555,7 +556,10 @@ impl Likelihood<Cache> for GenericLikelihood {
                         .entry(sample)
                         .or_insert_with(|| CacheEntry::new(false))
                     {
-                        likelihood_model.compute(event, pileup, cache)
+                        let zeta_max = AlleleFreq(0.0);
+                        let mut event = event.clone();
+                        event.allele_freq = max(zeta_max, event.allele_freq);
+                        likelihood_model.compute(&event, pileup, cache)
                     } else {
                         unreachable!();
                     }
