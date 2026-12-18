@@ -599,8 +599,9 @@ where
         0.0,
         1.0 - theta,
         11,
-        // Normalize by the width of the integration interval (1 - theta)
-    ) - LogProb((1.0 - theta).ln());
+    );
+    // Normalize by the width of the integration interval (1 - theta)
+    // ) - LogProb((1.0 - theta).ln());
 
     likelihood_converted + likelihood_not_converted
 }
