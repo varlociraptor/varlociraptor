@@ -1,6 +1,9 @@
 use bio_types::sequence::SequenceReadPairOrientation;
 
-use super::{depth_observation::DepthObservation, read_observation::ProcessedReadObservation};
+use super::{
+    depth_observation::DepthObservation,
+    read_observation::{ProcessedReadObservation, Strand},
+};
 
 #[derive(Debug, Getters, MutGetters, Default)]
 #[getset(get = "pub", get_mut = "pub(crate)")]
@@ -42,7 +45,32 @@ impl Pileup {
         self.n_filtered_out_observations > 0
     }
 
+    /// Split read observations into (forward, reverse) pileups according to the original strand of their fragment
+    pub(crate) fn split_by_strand(&self) -> (Pileup, Pileup) {
+        let (forward, reverse): (Vec<_>, Vec<_>) = self
+            .read_observations
+            .iter()
+            .cloned()
+            .partition(|obs| !is_original_reverse_strand(obs));
+        // TODO: Not available for depth observation
+        (
+            Pileup::new(forward, Vec::new()),
+            Pileup::new(reverse, Vec::new()),
+        )
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.read_observations.is_empty() && self.depth_observations.is_empty()
+    }
+}
+
+/// True if the observation stems from the original bottom strand
+fn is_original_reverse_strand(obs: &ProcessedReadObservation) -> bool {
+    match obs.read_orientation {
+        SequenceReadPairOrientation::F2R1 | SequenceReadPairOrientation::R1F2 => true,
+        SequenceReadPairOrientation::F1R2 | SequenceReadPairOrientation::R2F1 => false,
+        SequenceReadPairOrientation::None => !obs.paired && obs.strand == Strand::Reverse,
+        // TODO: handle unknown strand explicitly, for now treated as forward
+        _ => false,
     }
 }
